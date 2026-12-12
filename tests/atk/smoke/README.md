@@ -6,7 +6,7 @@
 
 GDN 本轮只复核 A5；A2 的 GDN 入口不计入缺口，也不新增其平台套件。
 共享算子用于 KDA 的既有 A2 守护及其它已登记 A2 用例继续保留。
-12 月 9 日接入 GDN fwd 的 3 条和 KDA fused gate200 的 200 条。GDN Prepare 和 SolveTri 的完整 A5 用例支持[手动复测](#gdn-prepare-和-solvetri-手动复测)。
+12 月 9 日接入 GDN fwd 的 3 条和 KDA fused gate200 的 200 条。GDN Prepare 和 SolveTri 的 A5 用例支持[手动复测](#gdn-prepare-和-solvetri-手动复测)。
 两个接入入口的来源、CPU 双标杆差异及验证记录见
 [本轮移植说明](MIGRATION-20261209.md)。
 `chunk_kda_bwd_recompute` 的 A5 711 条保持遗留、禁用状态。
@@ -23,7 +23,7 @@ GDN 本轮只复核 A5；A2 的 GDN 入口不计入缺口，也不新增其平�
 | `chunk_gated_delta_rule_fwd_prepare` | FP32 逐步累加，按 BF16 保存归一化结果、A 和 W/U 的乘法输入 | 2300 / 2608 | 308 |
 | `solve_tri` | 分块用 FP32 计算逆矩阵，按输入 FP16/BF16 返回，屏蔽每个序列尾块的无效列 | 61 / 200 | 139 |
 
-表中数据来自此前的 A5 归档（FLA `79a52793`，测试代码 `a010bc87`，ATK 26.11.11）。本次把标杆合入执行器，并将核外 Q/K 归一化统一放在 CPU 上完成。合入后的版本尚待 NPU 复测。两个 `suite.json` 均设置 `"A5": false`，默认 CI 跳过这两组。下列命令可在仓库根目录重建清单、核对内容并复测单条用例。去掉 `--case-id 0` 可运行该算子的完整集合。
+表中数据来自此前的 A5 归档（FLA `79a52793`，测试代码 `a010bc87`，ATK 26.11.11）。本次把标杆合入执行器，并将核外 Q/K 归一化统一放在 CPU 上完成。合入后的版本尚待 NPU 复测。两个 `suite.json` 均设置 `"A5": false`，默认 CI 跳过这两组。下列命令可在仓库根目录重建清单、核对内容并复测单条用例。去掉 `--case-id 0` 后，GDN Prepare 执行 75 条，SolveTri 执行 200 条。
 
 ```bash
 for op in chunk_gated_delta_rule_fwd_prepare solve_tri; do
@@ -32,6 +32,28 @@ for op in chunk_gated_delta_rule_fwd_prepare solve_tri; do
     cmp "$dir/arch35/cases.json" "/tmp/$op.json"
     python3 tests/atk/smoke/run.py run --op "$op" --platform arch35 --case-id 0
 done
+```
+
+### GDN Prepare 的 75 条冒烟用例
+
+按 [ATK PR 63](https://gitcode.com/Ascend/ATK/pull/63) 的 `atk-quality-guard` 流程，先把组中的用例展开成 ATK 列表，用 `smart`、seed 42 选出 ID 1456。两个形状为 `[1]` 的张量仅用于标记精度。按 [case_spec 覆盖规则](test_prepare_smoke.py) 复核真实参数后补入 74 条，保留原 ID、种子、输入和阈值。
+
+| 选取范围 | 条数 | 覆盖要求 |
+|---|---:|---|
+| FP32 门控，HV/HK ≤ 4 | 51 | 50 种形状各至少一条。历史 `g_cumsum` 超差 ID 1945、1961 形状相同，两者都要保留 |
+| BF16 门控 | 16 | 保留已有的 16 种混合输入组合 |
+| HV/HK > 4 | 8 | 4 种形状各跑一次 `output_a` 开和关 |
+
+三个集合互斥，所以在上述要求下至少需要 75 条。普通形状同时覆盖 24 组合法开关与 `output_a` 的 48 种组合。尾块按每个序列的实际长度判定。对照全量输入，75 条命中 338 个形状、类型、开关和交互目标，以及 21 个历史超差样例（含全部 7 个 `g_cumsum` 超差样例）。这些是输入覆盖统计，未穷举形状与开关的全部交叉组合，也未在当前版本复测 NPU。
+
+可独立重建 12 月 9 日的 308 条历史失败输入或 2608 条全量双标杆输入。输出到临时目录，保留已登记的 75 条清单。生成和覆盖检查只依赖 Python 标准库。
+
+```bash
+op=chunk_gated_delta_rule_fwd_prepare
+gen="tests/atk/smoke/cases/$op/gen_$op.py"
+python3 "$gen" --smoke-arch arch35 --subset regression --output "/tmp/$op-regression.json"
+python3 "$gen" --smoke-arch arch35 --subset full --output "/tmp/$op-full.json"
+python3 tests/atk/smoke/test_prepare_smoke.py
 ```
 
 安装 ATK 和 PyTorch 后可用 `python3 tests/atk/smoke/test_gdn_double_benchmark.py` 在 CPU 上检查清单重建、可选输出、分段累加、逆矩阵残差和尾块补零。
