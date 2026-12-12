@@ -6,13 +6,35 @@
 
 GDN 本轮只复核 A5；A2 的 GDN 入口不计入缺口，也不新增其平台套件。
 共享算子用于 KDA 的既有 A2 守护及其它已登记 A2 用例继续保留。
-12 月 9 日接入 GDN fwd 的 3 条和 KDA fused gate200 的 200 条。GDN Prepare 和 SolveTri 的移植资产另行打包复核。
+12 月 9 日接入 GDN fwd 的 3 条和 KDA fused gate200 的 200 条。GDN Prepare 和 SolveTri 的完整 A5 用例支持[手动复测](#gdn-prepare-和-solvetri-手动复测)。
 两个接入入口的来源、CPU 双标杆差异及验证记录见
 [本轮移植说明](MIGRATION-20261209.md)。
 `chunk_kda_bwd_recompute` 的 A5 711 条保持遗留、禁用状态。
 
 12 月 12 日验证六个入口的 129 条新增输入。113 条进入默认清单，16 条供单独复测。
 [增量验证、失败 ID 和复测命令](VALIDATION-20261212.md)包含构建提交、标杆和平台信息。
+
+## GDN Prepare 和 SolveTri 手动复测
+
+两组用例均保留原始 ID、输入和种子。生成器复用 `tests/atk/<op>/gen_<op>.py` 的精度用例设计，独立 ATK 目录仍采用混合容差。冒烟目录的 YAML 和 `arch35/cases.json` 使用 `cv_fused_double_benchmark`，三个比值阈值依次为 5、1.5、1.5。各自的 `executor_<op>.py` 包含输入生成、NPU 调用和 CPU 双标杆。高精度分支在输入量化后使用 FP64 计算并直接返回 FP64。
+
+| 算子 | CPU 普通精度对照 | 12 月 9 日 A5 通过 / 执行 | 超差 |
+|---|---|---:|---:|
+| `chunk_gated_delta_rule_fwd_prepare` | FP32 逐步累加，按 BF16 保存归一化结果、A 和 W/U 的乘法输入 | 2300 / 2608 | 308 |
+| `solve_tri` | 分块用 FP32 计算逆矩阵，按输入 FP16/BF16 返回，屏蔽每个序列尾块的无效列 | 61 / 200 | 139 |
+
+表中数据来自此前的 A5 归档（FLA `79a52793`，测试代码 `a010bc87`，ATK 26.11.11）。本次把标杆合入执行器，并将核外 Q/K 归一化统一放在 CPU 上完成。合入后的版本尚待 NPU 复测。两个 `suite.json` 均设置 `"A5": false`，默认 CI 跳过这两组。下列命令可在仓库根目录重建清单、核对内容并复测单条用例。去掉 `--case-id 0` 可运行该算子的完整集合。
+
+```bash
+for op in chunk_gated_delta_rule_fwd_prepare solve_tri; do
+    dir="tests/atk/smoke/cases/$op"
+    python3 "$dir/gen_$op.py" --smoke-arch arch35 --output "/tmp/$op.json"
+    cmp "$dir/arch35/cases.json" "/tmp/$op.json"
+    python3 tests/atk/smoke/run.py run --op "$op" --platform arch35 --case-id 0
+done
+```
+
+安装 ATK 和 PyTorch 后可用 `python3 tests/atk/smoke/test_gdn_double_benchmark.py` 在 CPU 上检查清单重建、可选输出、分段累加、逆矩阵残差和尾块补零。
 
 ## 接入算子
 
