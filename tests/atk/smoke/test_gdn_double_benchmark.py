@@ -35,6 +35,42 @@ def dispatch(ref, spec, high):
 
 
 class DoubleBenchmarkTests(unittest.TestCase):
+    def test_prepare_numeric_coverage(self):
+        """Check the actual values produced by the frozen seeds, independently of ATK pass criteria."""
+        ref = load(PREPARE)
+        group, = json.loads((ROOT / "cases" / PREPARE / "arch35/cases.json").read_bytes())
+        specs = {row["id"]: json.loads(next(x["range_values"] for x in row["inputs"] if x["name"] == "case_spec"))
+                 for row in group["cases"]}
+        for case_id, s in specs.items():
+            with self.subTest(case=case_id):
+                inputs = ref.build_inputs(s, torch.device("cpu"))
+                g = inputs["g"]
+                dtype = torch.bfloat16 if s.get("g_dtype") == "bf16" else torch.float32
+                rng = torch.Generator().manual_seed(s["seed"] + 4)
+                raw = torch.randn((s["B"], s["HV"], s["T"]), generator=rng, dtype=torch.float32) * 0.2
+                gate = s["use_gate_in_kernel"]
+                expected = raw if gate else -raw.abs()
+                torch.testing.assert_close(g, expected.to(dtype), rtol=0, atol=0)
+                self.assertEqual(inputs["a_log"] is not None, gate)
+                self.assertEqual(inputs["dt_bias"] is not None, gate)
+                self.assertTrue((g < 0).any())
+                self.assertEqual(bool((g > 0).any()), gate)
+
+        # Same packed shape with gate off/on. Ignore the diagonal, upper triangle and unused tail columns.
+        for case_id, gate in ((1035, False), (1041, True)):
+            with self.subTest(case=case_id):
+                s = specs[case_id]
+                self.assertEqual(s["use_gate_in_kernel"], gate)
+                self.assertTrue(s["output_a"] and not s["use_qk_l2norm_in_kernel"])
+                prefix, _, _, a = ref.run_cpu(s, high_precision=True)[-4:]
+                self.assertTrue((prefix <= 0).all())
+                chunk = s["chunk_size"]
+                for seq in a.split(s["seqlens"], dim=2):
+                    rows = torch.arange(seq.shape[2]) % chunk
+                    valid = seq[..., rows[:, None] > torch.arange(chunk)].abs()
+                    self.assertTrue(((valid > 0) & (valid <= 1e-5)).any())
+                    self.assertTrue((valid >= 1e-2).any())
+
     def test_regenerate(self):
         for op in (PREPARE, SOLVE):
             with self.subTest(op=op), tempfile.TemporaryDirectory() as tmp:

@@ -1,29 +1,28 @@
 """Reuse the standalone chunk_gated_delta_rule_fwd_prepare profiles for arch35 smoke."""
 
+import json
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parents[2]), str(HERE.parent / "common")]
 
-# The standalone module also registers the generator used by the local ATK YAML.
 from chunk_gated_delta_rule_fwd_prepare import gen_chunk_gated_delta_rule_fwd_prepare as upstream
 from double_benchmark_cases import double_benchmark_cases, write_arch35
 
 
-# ATK PR 63, smart seed 42, then cover real case_spec parameters. One
-# FP32-gate row per base shape, except shape 31: both historical prefix-sum
-# regressions (1945 and 1961) must replay. Cover all 24 flag sets with A on/off.
+# ATK PR 63, smart seed 42, then cover the case_spec rules in test_prepare_smoke.py.
+# Keep historical profile IDs and seeds, including both prefix-sum failures on shape 31.
 BASE_IDS = (
-    0, 36, 57, 83, 111, 127, 197, 220, 265, 329, 355, 373, 448, 478, 514, 614, 656, 690, 703, 722, 885,
-    891, 1007, 1041, 1100, 1134, 1359, 1377, 1456, 1508, 1595, 1629, 1683, 1728, 1764, 1786, 1838, 1945,
-    1961, 1976, 1994, 2035, 2046, 2128, 2154, 2167, 2213, 2260, 2327, 2374, 2389,
+    0, 36, 57, 83, 111, 127, 197, 220, 265, 329, 355, 373, 448, 478, 514, 586, 591, 614, 627, 656, 690,
+    705, 722, 885, 891, 1007, 1035, 1041, 1100, 1134, 1137, 1143, 1359, 1377, 1456, 1508, 1595, 1629,
+    1683, 1728, 1764, 1838, 1945, 1961, 1976, 1994, 2035, 2046, 2122, 2154, 2167, 2213, 2260, 2327, 2374, 2389,
 )
-# Keep every mixed-gate profile and both output modes on all four G > 4 shapes.
-SMOKE_IDS = BASE_IDS + tuple(range(2400, 2416)) + (2416, 2451, 2479, 2501, 2533, 2544, 2578, 2588)
+# G=5 needs the pinned 2501 as well as external L2 with gate off/on (2503/2509).
+SMOKE_IDS = BASE_IDS + tuple(range(2400, 2416)) + (2416, 2451, 2479, 2501, 2503, 2509, 2533, 2544, 2578, 2588)
 
 # A5 ATK 26.11.11 full replay on 2026-12-09 (FLA 79a52793, tests a010bc87).
-# These IDs select inputs for diagnosis. They never change the pass criteria.
+# Replay the historical IDs with the same input policy as the current smoke set.
 REGRESSION_IDS = (
     3, 4, 5, 15, 16, 17, 27, 29, 39, 40, 41, 51, 53, 57, 58, 64, 65, 75, 76, 77, 81, 83, 87, 89, 99, 100,
     101, 111, 123, 135, 136, 147, 148, 149, 159, 160, 171, 172, 183, 185, 195, 196, 197, 207, 208, 209,
@@ -44,6 +43,21 @@ REGRESSION_IDS = (
 )
 
 
+def _smoke_profile(spec):
+    distribution = "normal" if spec["use_gate_in_kernel"] else "negative_half_normal"
+    return dict(spec, g_distribution=distribution)
+
+
+if upstream.GENERATOR_REGISTRY is not None:
+    @upstream.GENERATOR_REGISTRY.register(f"generator_smoke_{upstream.OP_NAME}")
+    class SmokeGenerator(upstream.Generator):
+        def after_case_config(self, case_config):
+            case_config = super().after_case_config(case_config)
+            field = case_config.get_input_data_config(name="case_spec")
+            field.range_values = json.dumps(_smoke_profile(json.loads(field.range_values)), separators=(",", ":"))
+            return case_config
+
+
 def accuracy_cases(case_ids=SMOKE_IDS):
     profiles = upstream.PROFILES
     if case_ids is None:
@@ -53,7 +67,7 @@ def accuracy_cases(case_ids=SMOKE_IDS):
         spec = profiles[i]
         if spec["case_id"] != i:
             raise ValueError(f"Unexpected profile order at case {i}")
-        cases.append(upstream._case_json(spec, i))
+        cases.append(upstream._case_json(_smoke_profile(spec), i))
     return double_benchmark_cases(cases)
 
 

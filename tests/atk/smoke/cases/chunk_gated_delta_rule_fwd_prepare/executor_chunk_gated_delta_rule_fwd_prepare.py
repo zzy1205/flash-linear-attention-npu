@@ -85,6 +85,10 @@ def build_inputs(spec: dict[str, Any], device: torch.device) -> dict[str, Any]:
         q = torch.nn.functional.normalize(q.float(), p=2, dim=-1).to(q.dtype)
         k = torch.nn.functional.normalize(k.float(), p=2, dim=-1).to(k.dtype)
     use_gate = bool(spec.get("use_gate_in_kernel", False))
+    distribution = "normal" if use_gate else "negative_half_normal"
+    if spec.get("g_distribution", distribution) != distribution:
+        raise ValueError(f"Expected g_distribution={distribution} for use_gate_in_kernel={use_gate}")
+    g = _randn((B, HV, T), g_name, g_calc, torch.device("cpu"), seed + 4, 0.2)
     a_log = dt_bias = None
     if use_gate:
         alog_name = _gate_io_name(spec, "a_log_dtype")
@@ -96,11 +100,14 @@ def build_inputs(spec: dict[str, Any], device: torch.device) -> dict[str, Any]:
             )
         a_log = _randn((HV,), alog_name, g_calc, device, seed + 6, 0.1)
         dt_bias = _randn((HV,), dt_name, g_calc, device, seed + 7, 0.1)
+    else:
+        # External log-gate: preserve the sampled magnitudes and enforce only the sign.
+        g = -g.abs()
     return {
         "q": q.to(device),
         "k": k.to(device),
         "v": _randn((B, HV, T, V), dtype_name, calc_dtype, device, seed + 3),
-        "g": _randn((B, HV, T), g_name, g_calc, device, seed + 4, 0.2),
+        "g": g.to(device),
         "beta": _randn((B, HV, T), beta_name, beta_calc, device, seed + 5, 0.5),
         "chunk_size": chunk_size,
         "use_qk_l2norm_in_kernel": bool(spec.get("use_qk_l2norm_in_kernel", True)),
